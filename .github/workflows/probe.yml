@@ -1,0 +1,15 @@
+# Shows that this repository gets a GitHub-hosted runner, and the runner's processor type and number of cores.
+name: Probe
+
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          uname -m
+          nproc
