@@ -51,7 +51,8 @@ jobs:
         run: gh release create "$BUILD" --repo "$GITHUB_REPOSITORY" --prerelease --title "$BUILD" --notes "Passes the build from one job to the next."
       - name: Bootstrap
         working-directory: /mnt/work/source/rattle
-        run: JOBS=4 JOB_MEMORY=2 ./bootstrap.sh
+        # What the script would choose with 16 GiB. A job that needs more than JOB_MEMORY (GiB) starts again from its beginning.
+        run: JOBS=3 JOB_MEMORY=4 ./bootstrap.sh
       - name: Save the build
         working-directory: /mnt/work/source/rattle
         env:
