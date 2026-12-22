@@ -1,0 +1,86 @@
+# Builds the official Rattle compiler from its unchanged source and publishes the result as a reference pack.
+# The build takes about four hours. It is a job of its own, so if packing fails, only that job has to run again.
+name: Bootstrap
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  TREE: 9493ee9075eac51400db09d3dbdb5c37357a0a0f
+  # A release that hands the build to the second job, which deletes it.
+  BUILD: build-${{ github.run_id }}
+  RELEASE: reference-9493ee9075
+  PACK: rattle-reference-9493ee9075.tar.xz
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - &source
+        name: Get the official source and its Rust toolchain
+        run: |
+          sudo install -d -o "$USER" /mnt/work
+          git init --quiet /mnt/work/source
+          cd /mnt/work/source
+          git fetch --quiet --depth 1 https://github.com/anthropics/rattle "$COMMIT"
+          git checkout --quiet FETCH_HEAD
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          cd antt
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - name: Prepare the machine
+        run: |
+          sudo fallocate -l 24G /mnt/swap24
+          sudo chmod 600 /mnt/swap24
+          sudo mkswap /mnt/swap24
+          sudo swapon /mnt/swap24
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gawk
+          lscpu; free -g; df -h /mnt; bash --version; sort --version; rustup --version
+      - name: Make the release for the build # Now, so that a token that may not do this fails before the build.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$BUILD" --repo "$GITHUB_REPOSITORY" --prerelease --title "$BUILD" --notes "Passes the build from one job to the next."
+      - name: Bootstrap
+        working-directory: /mnt/work/source/rattle
+        run: JOBS=4 JOB_MEMORY=2 ./bootstrap.sh
+      - name: Save the build
+        working-directory: /mnt/work/source/rattle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -I 'zstd -T0' -cf /mnt/work/build.tar.zst build/{rattle,stage2,stage5,compiler,call-table} build/cargo/x86_64-unknown-linux-musl/release/image
+          ls -l /mnt/work/build.tar.zst
+          gh release upload "$BUILD" /mnt/work/build.tar.zst --repo "$GITHUB_REPOSITORY"
+  pack:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *source
+      - name: Get the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$BUILD" --repo "$GITHUB_REPOSITORY" --pattern build.tar.zst --dir /mnt/work
+          tar -I zstd -xf /mnt/work/build.tar.zst -C /mnt/work/source/rattle
+      - name: Pack
+        run: |
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" /mnt/work/self
+          cd /mnt/work/source/rattle
+          /mnt/work/self/pack.sh "/mnt/work/$PACK"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE" "/mnt/work/$PACK" --repo "$GITHUB_REPOSITORY" --title "Reference pack of ${TREE:0:10}" \
+            --notes "Built from commit $COMMIT, tree $TREE, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh release delete "$BUILD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
