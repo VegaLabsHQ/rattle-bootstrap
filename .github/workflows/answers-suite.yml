@@ -1,0 +1,101 @@
+# Runs the official tests with the official compiler and without Bazel, by the script that also runs them on macOS. All of them
+# have to pass, and the script has to notice wrong expected outputs. So what fails on macOS is the fault of what is tested there.
+name: Official tests without Bazel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  TREE: 9493ee9075eac51400db09d3dbdb5c37357a0a0f
+  REFERENCE: reference-9493ee9075
+  PACK: rattle-reference-9493ee9075.tar.xz
+
+jobs:
+  # Bazel itself says which tests there are.
+  list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &source
+        name: Get the official source
+        run: |
+          sudo install -d -o "$USER" /mnt/work
+          git init --quiet /mnt/work/source
+          cd /mnt/work/source
+          git fetch --quiet --depth 1 https://github.com/anthropics/rattle "$COMMIT"
+          git checkout --quiet FETCH_HEAD
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+      - &self
+        name: Get the script
+        run: git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" /mnt/work/self
+      - name: Compare the lists of tests
+        run: |
+          cd /mnt/work
+          python3 -I self/check_programs.py --tree source --list | cut -d ' ' -f 1 | LC_ALL=C sort > found
+          (cd source/rattle && bazelisk query --output=label_kind 'kind("_test rule", //...)') > kinds
+          sed 's/^.* rule //' kinds | LC_ALL=C sort > official
+          sed 's/ rule .*//' kinds | sort | uniq -c
+          wc -l found official
+          sha256sum found official
+          diff found official
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: list
+          path: |
+            /mnt/work/found
+            /mnt/work/kinds
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - *source
+      - *self
+      - name: Get the reference pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$REFERENCE" --repo "$GITHUB_REPOSITORY" --pattern "$PACK" --dir /mnt/work
+          mkdir /mnt/work/pack
+          tar -xJf "/mnt/work/$PACK" -C /mnt/work/pack
+          cd /mnt/work/pack
+          sha256sum --check --quiet SHA256SUMS
+          # Some crates of the compiler have generated sources, and its tests use those crates.
+          mkdir /mnt/work/source/rattle/build
+          mv generated /mnt/work/source/rattle/build/compiler
+      # Many programs abort. Linux would send the memory of each to a crash reporter, whatever `ulimit -c` says. With a file in
+      # place of the reporter, that limit counts.
+      - name: Turn the crash reporter off
+        run: sudo sysctl kernel.core_pattern=core
+      - name: Run the tests
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          ulimit -c 0
+          # A program is a link to the file that was built, so both have to be on one disk.
+          mkdir /mnt/work/tmp
+          export TMPDIR=/mnt/work/tmp
+          check() {
+            python3 -I /mnt/work/self/check_programs.py --tree /mnt/work/source --backend x86 --compiler /mnt/work/pack/rattle \
+              --cache /mnt/work/cache --jobs "$(nproc)" --shard ${{ matrix.shard }}/4 "$@"
+          }
+          chmod +x /mnt/work/pack/rattle
+          check --report /mnt/work/report-${{ matrix.shard }}.json
+          check --report /mnt/work/planted-${{ matrix.shard }}.json --planted 20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ matrix.shard }}
+          path: /mnt/work/*.json

@@ -9,6 +9,8 @@ Anthropic 의 [Rattle](https://github.com/anthropics/rattle) 컴파일러를 공
 | `pack.sh` | 빌드의 결과로 참조 패키지를 만든다 |
 | `.github/workflows/answers-mir.yml` | 공식 무작위 프로그램 생성기 (`compiler/backend/codegen/baseline/tests/fuzz`) 의 프로그램을 공식 컴파일러로 컴파일해 돌리고, 시드마다의 답을 릴리스 `answers-mir-9493ee9075` 에 올린다. 공식 해석기와 다른 프로그램이 있으면 실패한다 |
 | `answers.sh`, `answers.py` | 참조 패키지의 컴파일러로 그 생성기를 컴파일하고, 시드마다 출력의 SHA-256 앞 8바이트와 종료 상태 1바이트를 쓴다 |
+| `.github/workflows/answers-suite.yml` | 공식 테스트를 Bazel 없이 공식 컴파일러로 돌린다. 작업 넷이 나눠 돌고, 하나라도 실패하거나 일부러 바꾼 기대 출력을 알아채지 못하면 실패한다. 다른 작업은 스크립트가 찾은 테스트의 목록을 `bazel query` 의 것과 비교한다 |
+| `check_programs.py` | 공식 `BUILD.bazel` 을 읽어 테스트를 돌리는 스크립트. `openrattleorg/rattle` 의 `rattle/bootstrap/macos/check_programs.py` (커밋 `7527ef25f3069820cd50935c19c8e32686b2ed33`, Apache-2.0) 를 고친 것이다 |
 
 - 공식 커밋: `3237c1496bb7566637d2bacf51c67d8c984d4e56`, 트리: `9493ee9075eac51400db09d3dbdb5c37357a0a0f`
 - 패키지의 내용: 컴파일러 `rattle`, 2단계와 5단계의 산출물 (`stage2/`, `stage5/`), 증명 검사기의 실행 파일 `image`, 빌드 중에 만들어진 소스 (`generated/`, `call-table/`), 공식 테스트 프로그램 26개의 중간 형식 (`first_programs/`), 모든 파일의 해시 `SHA256SUMS`
