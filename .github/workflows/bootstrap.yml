@@ -24,6 +24,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
+      # The runner gets one of several processors. These have finished the build in under 290 minutes. An EPYC 7763
+      # takes longer than a job may, so on that one, or on one that is not known, the job ends now and has to be started again.
+      - name: Check the processor
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'model name' /proc/cpuinfo | grep -qE 'EPYC (9V74|9V45) |Xeon.* 6975P-C'
       - &source
         name: Get the official source and its Rust toolchain
         run: |
@@ -51,8 +57,7 @@ jobs:
         run: gh release create "$BUILD" --repo "$GITHUB_REPOSITORY" --prerelease --title "$BUILD" --notes "Passes the build from one job to the next."
       - name: Bootstrap
         working-directory: /mnt/work/source/rattle
-        # What the script would choose with 16 GiB. A job that needs more than JOB_MEMORY (GiB) starts again from its beginning.
-        run: JOBS=3 JOB_MEMORY=4 ./bootstrap.sh
+        run: JOBS=4 JOB_MEMORY=2 ./bootstrap.sh
       - name: Save the build
         working-directory: /mnt/work/source/rattle
         env:
