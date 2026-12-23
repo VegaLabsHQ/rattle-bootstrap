@@ -930,7 +930,7 @@ def is_named(label, pattern):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tree", type=Path, required=True, help="the folder that has the official rattle/")
-    parser.add_argument("--list", action="store_true", help="only print each test that Bazel has: its name, its rule and why it isn't run, with tabs between them")
+    parser.add_argument("--list", action="store_true", help="only print each test that Bazel has: its name, its rule, why it isn't run and what declares it, with tabs between them")
     parser.add_argument("--backend", choices=["arm64", "x86"], default="arm64")
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--cache", type=Path, help="the folder for what is built")
@@ -950,7 +950,7 @@ def main():
     if args.list:
         for test in read_tests(Graph()):
             for name in official_names(test):
-                print(name, test.kind, NOT_RUN.get(test.kind, ""), sep="\t")
+                print(name, test.kind, NOT_RUN.get(test.kind, ""), test.label, sep="\t")
         return
     if args.compiler is None or args.cache is None:
         parser.error("--compiler and --cache are needed")
