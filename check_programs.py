@@ -36,6 +36,8 @@ import time
 import traceback
 
 BUILD_PROGRAM = Path(__file__).resolve().parents[1] / "lib/build.ts"
+# C files that take the place of official ones on macOS: FOLDER_FILE for the FILE of a package FOLDER. The reasons are in each.
+TWINS = Path(__file__).resolve().parent / "twins"
 # The official rattle/ folder. The command line gives it.
 RATTLE = None
 # What git calls that folder in the pinned commit 3237c1496b.
@@ -432,7 +434,7 @@ class Builder:
         crate = self.graph.crate(label)
         given = crate.attributes
         if given.get("cc_deps") is not None or given.get("rust_deps") is not None:
-            raise Unsupported(f"{crate.name} calls foreign code, which Bazel links")
+            raise Unsupported("it calls foreign code, which Bazel has the system's linker add to an ELF image")
         labels = [absolute(it, crate.package) for it in list(given.get("deps", [])) + (given.get("test_deps", []) if is_tested else [])]
         if given.get("uses_core", True):
             labels.insert(0, "//library/core:core")
@@ -531,7 +533,7 @@ class Builder:
                 files = self.graph.foreign.get(absolute(library, crate.package))
                 if files is None:
                     raise Unsupported(f"it needs {library}, which is no cc_library")
-                c.extend(path_of(it).relative_to(RATTLE).as_posix() for it in files)
+                c.extend(files)
             crates[crate.name] = label, {
                 "name": crate.name, "root": root_of(crate).relative_to(RATTLE).as_posix(), "dependencies": names,
                 "edition": int(given.get("crate_edition") or 2024), "features": given.get("crate_features", []),
@@ -541,8 +543,16 @@ class Builder:
         name = add(label)
         folder = self.cache / re.sub(r"\W+", "-", label[2:])
         folder.mkdir(parents=True, exist_ok=True)
-        for source in RATTLE.iterdir():
-            link = folder / source.name
+        links = {source.name: source for source in RATTLE.iterdir()}
+        for index, it in enumerate(c):
+            official = path_of(it)
+            twin = TWINS / f"{official.parent.name}_{official.name}"
+            c[index] = twin.name if twin.exists() else official.relative_to(RATTLE).as_posix()
+            if twin.exists():
+                # It may include the official one.
+                links.update({twin.name: twin, official.name: official})
+        for name_of_link, source in links.items():
+            link = folder / name_of_link
             if not link.is_symlink():
                 link.symlink_to(source)
         file = folder / "vrc.json"
@@ -556,7 +566,9 @@ class Builder:
         manifest = self.once(("manifest", label), lambda: self.manifest(label))
         output = manifest.parent / level / "program"
         output.parent.mkdir(exist_ok=True)
-        words = ["node", str(BUILD_PROGRAM), "--manifest", str(manifest), "--level", level, "--out", str(output)]
+        # Whoever starts this has brought the toolchain up to date, which would take longer than most programs.
+        vrc = self.compiler.with_name("vrc")
+        words = ["node", str(BUILD_PROGRAM), "--manifest", str(manifest), "--level", level, "--out", str(output), "--vrc", str(vrc)]
         try:
             run = run_limited(words, self.seconds)
         except subprocess.TimeoutExpired:
@@ -839,7 +851,13 @@ def planted(checks, count):
         middle = len(output) // 2
         return output[:middle] + bytes([output[middle] ^ 1]) + output[middle + 1:]
 
-    known = [it for it in checks if it.expected and not why_unnamed(it.test.attributes)]
+    def is_run(test):
+        """Whether the test is run with either backend. A program has to say itself that a crate below it calls foreign code."""
+        given = test.attributes
+        needs = given.get("input"), given.get("cc_deps"), given.get("rust_deps"), why_unnamed(given)
+        return all(it is None for it in needs)
+
+    known = [it for it in checks if it.expected and is_run(it.test)]
     outputs = [check(it, "character", Expected(it.expected.status, other_character(it.expected.output)), lambda error: isinstance(error, WrongOutput))
                for it in spread([it for it in known if it.expected.output])]
     # No test expects this status, and the interpreter tells it from an abort.
@@ -878,7 +896,7 @@ def is_named(label, pattern):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tree", type=Path, required=True, help="the folder that has the official rattle/")
-    parser.add_argument("--list", action="store_true", help="only print the name and the rule of each test that Bazel has")
+    parser.add_argument("--list", action="store_true", help="only print each test that Bazel has: its name, its rule and why it isn't run, with tabs between them")
     parser.add_argument("--backend", choices=["arm64", "x86"], default="arm64")
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--cache", type=Path, help="the folder for what is built")
@@ -899,7 +917,7 @@ def main():
     if args.list:
         for test in read_tests(Graph()):
             for name in official_names(test):
-                print(f"{name} {test.kind}")
+                print(name, test.kind, NOT_RUN.get(test.kind, ""), sep="\t")
         return
     if args.compiler is None or args.cache is None:
         parser.error("--compiler and --cache are needed")
@@ -917,15 +935,19 @@ def main():
     part, parts = map(int, args.shard.split("/"))
     tests = chosen[part::parts]
     checks = [check for test in tests for check in checks_of(builder, test)]
+    def reason_against(name):
+        return next((it for pattern, it in exceptions.items() if fnmatch.fnmatchcase(name, pattern)), None)
+
     if args.planted:
-        checks = planted(checks, args.planted)
+        # Of one that fails anyway nobody can say whether a change was noticed.
+        checks = planted([it for it in checks if not reason_against(it.name)], args.planted)
     if not checks:
         sys.exit("there are no tests")
     print(f"{len(checks)} checks of {len(tests)} tests, {args.jobs} at a time", flush=True)
 
     def run(check):
         start, note = time.monotonic(), ""
-        reason = next((it for pattern, it in exceptions.items() if fnmatch.fnmatchcase(check.name, pattern)), None)
+        reason = reason_against(check.name)
         with tempfile.TemporaryDirectory(prefix="rattle-check-") as scratch:
             try:
                 if check.run is None:

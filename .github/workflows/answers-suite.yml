@@ -39,7 +39,7 @@ jobs:
       - name: Compare the lists of tests
         run: |
           cd /mnt/work
-          python3 -I self/check_programs.py --tree source --list | cut -d ' ' -f 1 | LC_ALL=C sort > found
+          python3 -I self/check_programs.py --tree source --list | cut -f 1 | LC_ALL=C sort > found
           (cd source/rattle && bazelisk query --output=label_kind 'kind("_test rule", //...)') > kinds
           sed 's/^.* rule //' kinds | LC_ALL=C sort > official
           sed 's/ rule .*//' kinds | sort | uniq -c
