@@ -47,8 +47,6 @@ SECONDS = 600
 BUILD_SECONDS = 600
 # What a program_test may ask of the linker, in bytes.
 SIZES = ("foreign_stack", "stack_size", "table_space")
-# One step may not take more than this, since macOS enforces no such limit for us.
-MEGABYTES = 12000
 
 # The macros and rules that are run or read here, by the file that a BUILD.bazel loads them from. Other files have
 # some of the same name.
@@ -78,6 +76,35 @@ NOT_RUN = {
     "verdict_test": "it proves a program, which judge/proof does",
     "with_sources_test": "it runs the compiler's own proofs",
 }
+# The tests of the other rules that aren't run either, by the backend. The code says why. One that isn't here and can't be run is a
+# failure, so no change makes fewer tests run without a word. One that is here and is run is an error too.
+UNRUN = {
+    "arm64": (
+        # They call Rust.
+        "//tests/ffi/rust*", "//tests/ffi/verdict:*", "//tests/programs/assuming:*",
+        # Bazel runs them only when they are named: they are too large, or need a network or an x86-64 processor of their own.
+        "//tests/config:large_code*.o?", "//tests/config:large_data*.o?", "//tests/ffi/large:*", "//tests/ffi/large_values:*",
+        "//library/std/tests/system/dns:server.o?", "//tests/buffer_lists/messages:messages.o?", "//tests/ffi/closed_peer:*",
+        "//tests/library/net:*.o?", "//tests/programs/linux/options:options.o?", "//tests/programs/linux/sockets:sockets.o?",
+        "//tests/programs/linux/tcp:tcp.o?", "//tests/programs/assembly/avx512*.o?", "//tests/programs/assembly/floats:floats.o?",
+        # Bazel generates its input.
+        "//tests/programs/quadratic/solve:*",
+    ),
+    "x86": (
+        # They call foreign code.
+        "//tests/ffi/*", "//tests/config:hosted_*", "//tests/programs/assuming:*",
+        "//compiler/antt/tests:antt_tests_run", "//compiler/proving/drafts/tests:drafts_tests_run",
+        # As above.
+        "//tests/config:large_code*_test", "//tests/config:large_data*_test", "//library/std/tests/system/dns:server*",
+        "//tests/buffer_lists/messages:messages*", "//tests/library/net:*", "//tests/programs/linux/options:options*",
+        "//tests/programs/linux/sockets:sockets*", "//tests/programs/linux/tcp:tcp*", "//tests/programs/assembly/avx512*",
+        "//tests/programs/assembly/floats:floats*", "//tests/programs/quadratic/solve:*",
+    ),
+}
+# The crates that vrc knows without a manifest. Others below library/ are crates like any other.
+STANDARD = ("core", "os", "access", "heap", "global", "alloc", "std")
+# How this ends if something is wrong with a test. Python itself ends with 1 if this script fails.
+WRONG = 3
 
 
 @dataclass
@@ -108,6 +135,10 @@ class Unsupported(Exception):
     """Why a test can't be run here."""
 
 
+class Deferred(Exception):
+    """What runs a test in place of this script."""
+
+
 class Failure(Exception):
     pass
 
@@ -133,15 +164,19 @@ class Check:
 
 
 def run_limited(words, seconds, **options):
-    """Like subprocess.run, but what runs past its time is ended with everything that it started."""
-    options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} | options
-    with subprocess.Popen(words, start_new_session=True, **options) as process:
-        try:
-            output, errors = process.communicate(timeout=seconds)
-        except BaseException:
-            os.killpg(process.pid, signal.SIGKILL)
-            raise
-        return subprocess.CompletedProcess(words, process.returncode, output, errors)
+    """Like subprocess.run, but what runs past its time is ended with everything that it started. What it writes goes to files: the
+    guard sees how much that is, and a pipe would fill the memory of this process."""
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        options = {"stdin": subprocess.DEVNULL, "stdout": output, "stderr": errors, **options}
+        with subprocess.Popen(words, start_new_session=True, **options) as process:
+            try:
+                process.wait(seconds)
+            except BaseException:
+                os.killpg(process.pid, signal.SIGKILL)
+                raise
+        output.seek(0)
+        errors.seek(0)
+        return subprocess.CompletedProcess(words, process.returncode, output.read(), errors.read())
 
 
 def git_id(kind, data):
@@ -372,7 +407,7 @@ class Built:
 class Builder:
     def __init__(self, backend, compiler, cache, threads, seconds=BUILD_SECONDS, guard=()):
         self.backend, self.compiler, self.cache, self.threads, self.seconds = backend, compiler, cache, threads, seconds
-        # What starts each program, with its arguments
+        # What starts each program, with its arguments. On macOS that ends one that takes too much of the computer.
         self.guard = guard
         self.graph = Graph()
         self.identity = hashlib.sha256(compiler.read_bytes()).hexdigest()
@@ -396,25 +431,19 @@ class Builder:
             raise event[2]
         return event[1]
 
+    def run(self, words, seconds, what, **options):
+        """Runs a program within the limits of the guard."""
+        try:
+            return run_limited([*self.guard, *map(str, words)], seconds, **options)
+        except subprocess.TimeoutExpired:
+            raise Failure(f"{what} ran for {seconds} seconds")
+
     def step(self, words, output):
         """Runs the compiler. Its output appears whole or not at all."""
-        partial, seconds = output.with_name(output.name + ".partial"), self.seconds
-        run = subprocess.Popen([str(self.compiler), *map(str, words), "--output", str(partial)], cwd=RATTLE,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        start = time.monotonic()
-        while True:
-            try:
-                said, _ = run.communicate(timeout=2)
-                break
-            except subprocess.TimeoutExpired:
-                used = subprocess.run(["ps", "-o", "rss=", "-p", str(run.pid)], capture_output=True, text=True).stdout.strip()
-                too_much = f"for {seconds} seconds" if time.monotonic() - start > seconds else f"out of its {MEGABYTES} MB" if int(used or 0) > MEGABYTES << 10 else ""
-                if too_much:
-                    run.kill()
-                    run.communicate()
-                    raise Failure(f"the {words[0]} step ran {too_much}")
+        partial, what = output.with_name(output.name + ".partial"), f"the {words[0]} step"
+        run = self.run([self.compiler, *words, "--output", partial], self.seconds, what, cwd=RATTLE, stderr=subprocess.STDOUT)
         if run.returncode:
-            raise Failure(f"the {words[0]} step ended with {run.returncode}: {shown(said)}")
+            raise Failure(f"{what} ended with {run.returncode}: {shown(run.stdout)}")
         partial.rename(output)
 
     def files(self, crate, is_tested, deps):
@@ -512,13 +541,13 @@ class Builder:
 
     def manifest(self, label):
         """Writes the vrc.json of a program, and gives its path. In its folder all sources have the paths that they have under Bazel."""
-        crates, c, options = {}, [], []
+        crates, c = {}, []
 
         def add(label):
             """Describes a crate and all below it, and gives its name."""
             crate = self.graph.crate(label)
             given = crate.attributes
-            if is_library(crate):
+            if is_library(crate) and crate.name in STANDARD:
                 return crate.name
             if crate.name in crates:
                 if crates[crate.name][0] != label:
@@ -568,13 +597,10 @@ class Builder:
         output.parent.mkdir(exist_ok=True)
         # Whoever starts this has brought the toolchain up to date, which would take longer than most programs.
         vrc = self.compiler.with_name("vrc")
-        words = ["node", str(BUILD_PROGRAM), "--manifest", str(manifest), "--level", level, "--out", str(output), "--vrc", str(vrc)]
-        try:
-            run = run_limited(words, self.seconds)
-        except subprocess.TimeoutExpired:
-            raise Failure(f"the build ran for {self.seconds} seconds")
+        words = ["/usr/bin/env", "node", BUILD_PROGRAM, "--manifest", manifest, "--level", level, "--out", output, "--vrc", vrc]
+        run = self.run(words, self.seconds, "the build")
         if run.returncode:
-            raise Failure(f"the build failed: {shown(run.stderr)}")
+            raise Failure(f"the build ended with {run.returncode}: {shown(run.stderr)}")
         return output
 
     def program(self, built, level):
@@ -627,7 +653,7 @@ def expected_of(test):
     return Expected(given.get("status", 0), file.read_bytes() if file and file.exists() else b"")
 
 
-def run_program(executable, test, scratch, expected, guard):
+def run_program(builder, executable, test, scratch, expected):
     """The script of _run_test in tests/defs.bzl. The program gets the path and the folder that it has under Bazel."""
     given, package = test.attributes, test.label[2:].partition(":")[0]
     here, temporary = scratch / "runfiles", scratch / "tmp"
@@ -657,10 +683,7 @@ while [ ! -s "$TEST_TMPDIR/output" ] && kill -0 $!; do sleep 0.01; done
 kill -{given['signal']} $!
 wait $!"""
     environment = {"PATH": "/usr/bin:/bin", "TEST_TMPDIR": str(temporary), "HOME": str(temporary), "LC_ALL": "C"}
-    try:
-        run = run_limited([*guard, "/bin/sh", "-c", script + "\nexit $?"], SECONDS, cwd=here, env=environment)
-    except subprocess.TimeoutExpired:
-        raise Failure(f"ran for {SECONDS} seconds")
+    run = builder.run(["/bin/sh", "-c", script + "\nexit $?"], SECONDS, "the program", cwd=here, env=environment)
     output = (temporary / "output").read_bytes() if (temporary / "output").exists() else b""
     if run.returncode != expected.status:
         raise Failure(f"exited with {run.returncode}, not {expected.status}: {shown(output, 300)}\n{shown(run.stderr, 600)}")
@@ -670,11 +693,8 @@ wait $!"""
 
 def check_interpreter(builder, built, scratch, expected):
     files = [builder.source_step(it, "mir", ".rtm") for it in built.all]
-    try:
-        run = run_limited([str(builder.compiler), "interpret", "--crate-name", built.crate.name, "--output", str(scratch / "outcome"),
-                           *map(str, files)], SECONDS, cwd=RATTLE)
-    except subprocess.TimeoutExpired:
-        raise Failure(f"the interpreter ran for {SECONDS} seconds")
+    words = [builder.compiler, "interpret", "--crate-name", built.crate.name, "--output", scratch / "outcome", *files]
+    run = builder.run(words, SECONDS, "the interpreter", cwd=RATTLE)
     if run.returncode:
         raise Failure(f"the interpreter ended with {run.returncode}: {shown(run.stderr)}")
     outcome = (scratch / "outcome").read_text().partition("\n")[0]
@@ -695,10 +715,7 @@ def check_errors(builder, test, expected):
         words += ["--interface", f"{dep.stem}.rti"]
     for dep in deps if const_eval else []:
         words += ["--codegen-interface", f"{dep.stem}.rtc"]
-    try:
-        run = run_limited([str(builder.compiler), *words, source.name], SECONDS, cwd=source.parent)
-    except subprocess.TimeoutExpired:
-        raise Failure(f"the compiler ran for {SECONDS} seconds")
+    run = builder.run([builder.compiler, *words, source.name], SECONDS, "the compiler", cwd=source.parent)
     if run.returncode != expected.status:
         raise Failure(f"the compiler ended with {run.returncode}, not {expected.status}: {shown(run.stderr)}")
     if run.stderr != expected.output:
@@ -797,7 +814,11 @@ def checks_of(builder, test):
         expected = Expected(1, path_of(absolute(given["expected"], label[2:].partition(":")[0])).read_bytes())
         return [Check(label, test, lambda scratch, expected: check_errors(builder, test, expected), expected)]
     if test.kind == "rattle_test":
-        return [Check(label, test, lambda scratch, expected: check_unit_tests(builder, test, scratch))]
+        def run_units(scratch, expected):
+            if is_native:
+                raise Deferred("unit.ts")
+            return check_unit_tests(builder, test, scratch)
+        return [Check(label, test, run_units)]
     if test.kind != "program_test":
         return [Check(label, test, None)]
 
@@ -806,14 +827,9 @@ def checks_of(builder, test):
             reason = why_unnamed(given)
             if reason:
                 raise Unsupported(reason)
-            executable = make()
-            try:
-                run_program(executable, test, scratch, expected, builder.guard)
-            except Failure as failure:
-                missing = [f"{it} = {given[it]}" for it in SIZES if is_native and given.get(it)]
-                if missing:
-                    failure.args = (f"built without {', '.join(missing)}, for which vrc has no option, it {failure}",)
-                raise
+            run_program(builder, make(), test, scratch, expected)
+            missing = [f"{it} = {given[it]}" for it in SIZES if is_native and given.get(it)]
+            return f"built without {', '.join(missing)}, for which vrc has no option" if missing else None
         return Check(name, test, run, expected_of(test))
 
     if is_native:
@@ -828,8 +844,8 @@ def checks_of(builder, test):
 
 
 def planted(checks, count):
-    """The same checks, with one character of the expected output changed in some of them, and the expected status in some others.
-    They pass if that is noticed, and nothing else is wrong."""
+    """Checks with a wrong expectation: in some one character of the output is changed, in some its end is missing or all of it, and in
+    some the status is another. They pass if that is noticed, and nothing else is wrong."""
     def spread(all):
         return all[::max(1, len(all) // count)][:count]
 
@@ -844,8 +860,8 @@ def planted(checks, count):
                 if is_noticed(failure):
                     return shown(str(failure).encode(), 300)
                 raise
-            raise Failure(f"nobody noticed another {what}")
-        return Check(f"{it.name} with another {what}", it.test, run, wrong)
+            raise Failure(f"nobody noticed {what}")
+        return Check(f"{it.name} with {what}", it.test, run, wrong)
 
     def other_character(output):
         middle = len(output) // 2
@@ -858,11 +874,15 @@ def planted(checks, count):
         return all(it is None for it in needs)
 
     known = [it for it in checks if it.expected and is_run(it.test)]
-    outputs = [check(it, "character", Expected(it.expected.status, other_character(it.expected.output)), lambda error: isinstance(error, WrongOutput))
-               for it in spread([it for it in known if it.expected.output])]
+    is_output = lambda error: isinstance(error, WrongOutput)
+    is_status = lambda error: "not 77" in str(error) or "not status 77" in str(error)
+    found = []
+    for it in spread([it for it in known if it.expected.output]):
+        status, output = it.expected.status, it.expected.output
+        for what, wrong in (("another character", other_character(output)), ("a missing end", output[:-1]), ("no output", b"")):
+            found.append(check(it, what, Expected(status, wrong), is_output))
     # No test expects this status, and the interpreter tells it from an abort.
-    statuses = [check(it, "status", Expected(77, it.expected.output), lambda error: "not 77" in str(error) or "not status 77" in str(error)) for it in spread(known)]
-    return outputs + statuses
+    return found + [check(it, "another status", Expected(77, it.expected.output), is_status) for it in spread(known)]
 
 
 def packages_of(pattern):
@@ -904,10 +924,9 @@ def main():
     parser.add_argument("--threads", type=int, default=1, help="for each step of the compiler")
     parser.add_argument("--seconds", type=int, default=BUILD_SECONDS, help="for each step of the compiler")
     parser.add_argument("--guard", action="append", default=[], help="a program that starts each program that is tested")
-    parser.add_argument("--exceptions", type=Path, help="JSON that maps patterns of names to the reasons why those fail")
+    parser.add_argument("--exceptions", type=Path, help="JSON that maps patterns of names to the reason why those fail and to what they say")
     parser.add_argument("--report", type=Path, help="write every result here, as JSON")
     parser.add_argument("--kind", action="append", help="only tests of this rule, like program_test")
-    parser.add_argument("--without", action="append", default=[], help="leave out the tests of this rule, which something else runs")
     parser.add_argument("--shard", default="0/1", help="only one part of the tests, like 0/4")
     parser.add_argument("--planted", type=int, help="see whether as many wrong expected outputs are noticed, and as many wrong statuses")
     parser.add_argument("tests", nargs="*", default=["..."], help="a PACKAGE, a PACKAGE:NAME, where NAME may have a *, or a PACKAGE/...")
@@ -931,36 +950,41 @@ def main():
         sys.exit(f"no test has these names, which {args.exceptions} has: {', '.join(unmatched)}")
 
     chosen = [it for it in every if any(is_named(it.label, pattern) for pattern in args.tests)]
-    chosen = [it for it in chosen if it.kind not in args.without and (not args.kind or it.kind in args.kind)]
+    chosen = [it for it in chosen if not args.kind or it.kind in args.kind]
     part, parts = map(int, args.shard.split("/"))
     tests = chosen[part::parts]
     checks = [check for test in tests for check in checks_of(builder, test)]
-    def reason_against(name):
-        return next((it for pattern, it in exceptions.items() if fnmatch.fnmatchcase(name, pattern)), None)
+    def first_match(patterns, name):
+        return next((it for it in patterns if fnmatch.fnmatchcase(name, it)), None)
 
     if args.planted:
         # Of one that fails anyway nobody can say whether a change was noticed.
-        checks = planted([it for it in checks if not reason_against(it.name)], args.planted)
+        checks = planted([it for it in checks if not first_match(exceptions, it.name)], args.planted)
     if not checks:
         sys.exit("there are no tests")
     print(f"{len(checks)} checks of {len(tests)} tests, {args.jobs} at a time", flush=True)
 
     def run(check):
-        start, note = time.monotonic(), ""
-        reason = reason_against(check.name)
-        with tempfile.TemporaryDirectory(prefix="rattle-check-") as scratch:
-            try:
-                if check.run is None:
-                    raise Unsupported(NOT_RUN[check.test.kind])
+        start = time.monotonic()
+        exception = exceptions.get(first_match(exceptions, check.name))
+        is_unrun = check.run is None or first_match(UNRUN[args.backend], check.name) is not None
+        try:
+            if check.run is None:
+                raise Unsupported(NOT_RUN[check.test.kind])
+            with tempfile.TemporaryDirectory(prefix="rattle-check-") as scratch:
                 note = check.run(Path(scratch).resolve(), check.expected) or ""
-                result = "stale" if reason else "ok"
-            except Unsupported as error:
-                result, note = "not-run", str(error)
-            except Failure as error:
-                result, note = ("excepted", f"{reason}: {error}") if reason else ("FAILED", str(error))
-            except Exception:
-                # This script is wrong. All else is still checked.
-                result, note = "FAILED", traceback.format_exc()
+            result = "stale" if exception or is_unrun else "ok"
+        except Deferred as other:
+            result, note = "deferred", str(other)
+        except Unsupported as error:
+            result, note = ("not-run", str(error)) if is_unrun else ("FAILED", f"nobody knows that it isn't run: {error}")
+        except Failure as error:
+            # Another failure of the same test is not the known one.
+            is_known = exception is not None and exception["says"] in str(error)
+            result, note = ("excepted", f"{exception['reason']}: {error}") if is_known else ("FAILED", str(error))
+        except Exception:
+            # This script is wrong. All else is still checked.
+            result, note = "FAILED", traceback.format_exc()
         seconds = time.monotonic() - start
         if result in ("FAILED", "stale"):
             print(f"{result:8} {check.name} ({seconds:.1f}s): {note}", flush=True)
@@ -970,9 +994,9 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         for result in pool.map(run, checks):
             results.append(result)
-            # A run that is stopped leaves what it found until then.
+            # A run that is stopped leaves what it found until then. Its number of checks tells that there were more.
             if args.report and (len(results) % 50 == 0 or len(results) == len(checks)):
-                args.report.write_text(json.dumps(results, indent=1) + "\n")
+                args.report.write_text(json.dumps({"checks": len(checks), "results": results}, indent=1) + "\n")
     counts, others = {}, {}
     for it in results:
         counts[it["result"]] = counts.get(it["result"], 0) + 1
@@ -981,7 +1005,7 @@ def main():
     for (rule, note), names in sorted(others.items(), key=lambda it: (it[0][0], -len(it[1]))):
         print(f"not run  {len(names)} of {rule}: {note} (as {names[0]})")
     print(", ".join(f"{count} {result}" for result, count in sorted(counts.items())))
-    sys.exit(1 if counts.get("FAILED") or counts.get("stale") else 0)
+    sys.exit(WRONG if counts.get("FAILED") or counts.get("stale") else 0)
 
 
 if __name__ == "__main__":
