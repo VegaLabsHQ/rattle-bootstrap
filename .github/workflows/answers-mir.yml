@@ -1,0 +1,64 @@
+# Has the official compiler compile the random programs of its own generator, runs them, and publishes what they do. They judge
+# compilers for other processors, which then don't have to trust an interpreter that they have compiled themselves.
+name: Answers of random programs
+
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: The first seed
+        default: '1'
+      last:
+        description: The last seed
+        default: '100000'
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  TREE: 9493ee9075eac51400db09d3dbdb5c37357a0a0f
+  REFERENCE: reference-9493ee9075
+  PACK: rattle-reference-9493ee9075.tar.xz
+  RELEASE: answers-mir-9493ee9075
+  FIRST: ${{ inputs.first }}
+  LAST: ${{ inputs.last }}
+
+jobs:
+  answers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Get the official source
+        run: |
+          sudo install -d -o "$USER" /mnt/work
+          git init --quiet /mnt/work/source
+          cd /mnt/work/source
+          git fetch --quiet --depth 1 https://github.com/anthropics/rattle "$COMMIT"
+          git checkout --quiet FETCH_HEAD
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+      - name: Get the reference pack
+        run: |
+          gh release download "$REFERENCE" --repo "$GITHUB_REPOSITORY" --pattern "$PACK" --dir /mnt/work
+          mkdir /mnt/work/pack
+          tar -xJf "/mnt/work/$PACK" -C /mnt/work/pack
+          cd /mnt/work/pack
+          sha256sum --check --quiet SHA256SUMS
+      - name: Compute the answers
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" /mnt/work/self
+          cd /mnt/work/source/rattle
+          /mnt/work/self/answers.sh /mnt/work/pack "$FIRST" "$LAST" "/mnt/work/answers-$FIRST-$LAST.bin"
+      - name: Publish
+        run: |
+          gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" > /dev/null ||
+            gh release create "$RELEASE" --repo "$GITHUB_REPOSITORY" --prerelease --title "Answers of random programs of ${TREE:0:10}" \
+              --notes "For each seed of the official x64_fuzz, 8 bytes of the SHA-256 of what its program prints, and its exit status."
+          gh release upload "$RELEASE" "/mnt/work/answers-$FIRST-$LAST.bin" --repo "$GITHUB_REPOSITORY" --clobber
