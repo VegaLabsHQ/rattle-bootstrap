@@ -50,10 +50,15 @@ jobs:
           tar -xJf "/mnt/work/$PACK" -C /mnt/work/pack
           cd /mnt/work/pack
           sha256sum --check --quiet SHA256SUMS
+      # Many programs abort, and half of all have 3 GiB of statics. Linux would send all that to a crash reporter each time, which
+      # takes a minute, and it does that whatever `ulimit -c` says. With a file in place of the reporter, that limit counts.
+      - name: Turn the crash reporter off
+        run: |
+          cat /proc/sys/kernel/core_pattern
+          sudo sysctl kernel.core_pattern=core
       - name: Compute the answers
         run: |
           grep -m1 'model name' /proc/cpuinfo
-          ulimit -a
           git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" /mnt/work/self
           cd /mnt/work/source/rattle
           /mnt/work/self/answers.sh /mnt/work/pack "$FIRST" "$LAST" "/mnt/work/answers-$FIRST-$LAST.bin"

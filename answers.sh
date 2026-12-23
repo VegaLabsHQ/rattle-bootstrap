@@ -23,7 +23,7 @@ done
 link "$pack/rattle" $folder x64_fuzz
 sha256sum $folder/x64_fuzz
 
-# The programs that run out of stack must not leave files.
+# Many programs abort. None of them is to leave a file with its memory.
 ulimit -c 0
 time python3 "$here/answers.py" $folder/x64_fuzz "${@:2}"
 sha256sum "$4"
