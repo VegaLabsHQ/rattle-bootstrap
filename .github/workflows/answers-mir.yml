@@ -53,7 +53,8 @@ jobs:
       - name: Compute the answers
         run: |
           grep -m1 'model name' /proc/cpuinfo
-          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" /mnt/work/self
+          ulimit -a
+          git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" /mnt/work/self
           cd /mnt/work/source/rattle
           /mnt/work/self/answers.sh /mnt/work/pack "$FIRST" "$LAST" "/mnt/work/answers-$FIRST-$LAST.bin"
       - name: Publish

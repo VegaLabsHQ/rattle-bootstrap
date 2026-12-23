@@ -19,6 +19,14 @@ import tempfile
 SECONDS = 60
 
 
+def describe(pid):
+    """Says what the threads of a process do."""
+    texts = [pathlib.Path("/proc", str(pid), "status").read_text()]
+    for task in pathlib.Path("/proc", str(pid), "task").iterdir():
+        texts.append(f"{task.name}: {(task / 'stat').read_text().split()[2]} {(task / 'syscall').read_text()}")
+    return "\n".join(texts)
+
+
 def answer(task):
     """Gives the seed, its answer, and whether the interpreter agrees."""
     fuzzer, seed = task
@@ -26,11 +34,17 @@ def answer(task):
         program, expected = (pathlib.Path(folder, name) for name in ("program", "expected"))
         subprocess.run([fuzzer, str(seed), program, expected], check=True)
         program.chmod(0o755)
-        run = subprocess.run([program], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=SECONDS)
+        with subprocess.Popen([program], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as run:
+            try:
+                output, _ = run.communicate(timeout=SECONDS)
+            except subprocess.TimeoutExpired as error:
+                print(f"seed {seed} still runs after {SECONDS} s, and has printed {len(error.stdout or b'')} bytes\n{describe(run.pid)}", flush=True)
+                run.kill()
+                output, _ = run.communicate()
         # Python gives the signal that ended a program as a negative number.
         status = run.returncode if run.returncode >= 0 else 128 - run.returncode
-        is_same = expected.read_bytes() == run.stdout + b"%d\n" % status
-    return seed, hashlib.sha256(run.stdout).digest()[:8] + bytes([status]), is_same
+        is_same = expected.read_bytes() == output + b"%d\n" % status
+    return seed, hashlib.sha256(output).digest()[:8] + bytes([status]), is_same
 
 
 def main():
