@@ -81,24 +81,38 @@ NOT_RUN = {
 UNRUN = {
     "arm64": (
         # They call Rust.
-        "//tests/ffi/rust*", "//tests/ffi/verdict:*", "//tests/programs/assuming:*",
-        # Bazel runs them only when they are named: they are too large, or need a network or an x86-64 processor of their own.
-        "//tests/config:large_code*.o?", "//tests/config:large_data*.o?", "//tests/ffi/large:*", "//tests/ffi/large_values:*",
-        "//library/std/tests/system/dns:server.o?", "//tests/buffer_lists/messages:messages.o?", "//tests/ffi/closed_peer:*",
-        "//tests/library/net:*.o?", "//tests/programs/linux/options:options.o?", "//tests/programs/linux/sockets:sockets.o?",
-        "//tests/programs/linux/tcp:tcp.o?", "//tests/programs/assembly/avx512*.o?", "//tests/programs/assembly/floats:floats.o?",
+        "//tests/ffi/rust:rust.o?", "//tests/ffi/rust/handles:handles.o?", "//tests/ffi/verdict:verdict.o?",
+        "//tests/programs/assuming:assuming*.o?",
+        # Bazel runs them only when they are named: they need a network of their own, are large, or need an x86-64 processor.
+        "//library/std/tests/system/dns:server.o?", "//tests/buffer_lists/messages:messages.o?", "//tests/ffi/closed_peer:closed_peer.o?",
+        "//tests/library/net:sockets.o?", "//tests/library/net:empty.o?", "//tests/library/net:options.o?", "//tests/library/net:threads.o?",
+        "//tests/programs/linux/options:options.o?", "//tests/programs/linux/sockets:sockets.o?", "//tests/programs/linux/tcp:tcp.o?",
+        "//tests/config:large_code.o?", "//tests/config:large_code_optimized.o?", "//tests/config:large_data.o?",
+        "//tests/config:large_data_optimized.o?", "//tests/ffi/large:large.o?", "//tests/ffi/large_values:large_values.o?",
+        "//tests/programs/assembly/avx512:avx512.o?", "//tests/programs/assembly/avx512_copies:avx512_copies.o?",
+        "//tests/programs/assembly/avx512_instructions:avx512_instructions.o?", "//tests/programs/assembly/floats:floats.o?",
         # Bazel generates its input.
-        "//tests/programs/quadratic/solve:*",
+        "//tests/programs/quadratic/solve:solve.o?",
     ),
     "x86": (
         # They call foreign code.
-        "//tests/ffi/*", "//tests/config:hosted_*", "//tests/programs/assuming:*",
-        "//compiler/antt/tests:antt_tests_run", "//compiler/proving/drafts/tests:drafts_tests_run",
-        # As above.
-        "//tests/config:large_code*_test", "//tests/config:large_data*_test", "//library/std/tests/system/dns:server*",
-        "//tests/buffer_lists/messages:messages*", "//tests/library/net:*", "//tests/programs/linux/options:options*",
-        "//tests/programs/linux/sockets:sockets*", "//tests/programs/linux/tcp:tcp*", "//tests/programs/assembly/avx512*",
-        "//tests/programs/assembly/floats:floats*", "//tests/programs/quadratic/solve:*",
+        "//tests/config:hosted_*", "//tests/programs/assuming:assuming*_test", "//compiler/antt/tests:antt_tests_run",
+        "//compiler/proving/drafts/tests:drafts_tests_run",
+        *(f"//tests/ffi/{it}_test" for it in (
+            "arguments:arguments*", "callbacks:callbacks*", "called:called*", "chosen_reserve:chosen_reserve*", "closed_peer:closed_peer*",
+            "early:early*", "endless:endless*", "environment:cleared*", "environment:replaced*", "exit:exit*", "forged:forged*",
+            "large:large*", "large_values:large_values*", "late_return:late_return*", "libc:libc*", "main_ends:main_ends*",
+            "overflow:overflow*", "reserve:reserve*", "rust:rust*", "rust/handles:handles*", "signals:signals*", "threads:threads*",
+            "transparent:transparent*", "two_words:two_words*", "values:values*", "verdict:verdict*", "wide_results:wide_results*")),
+        # As above. The names of the levels keep other programs out whose names start like these.
+        *(f"//{it}{level}_test" for level in ("", ".baseline", ".o3", ".o3_crates") for it in (
+            "library/std/tests/system/dns:server", "tests/buffer_lists/messages:messages", "tests/library/net:sockets", "tests/library/net:empty",
+            "tests/library/net:options", "tests/library/net:threads", "tests/programs/linux/options:options",
+            "tests/programs/linux/sockets:sockets", "tests/programs/linux/tcp:tcp", "tests/config:large_code",
+            "tests/config:large_code_optimized", "tests/config:large_data", "tests/config:large_data_optimized",
+            "tests/programs/assembly/avx512:avx512", "tests/programs/assembly/avx512_copies:avx512_copies",
+            "tests/programs/assembly/avx512_instructions:avx512_instructions", "tests/programs/assembly/floats:floats",
+            "tests/programs/quadratic/solve:solve")),
     ),
 }
 # The crates that vrc knows without a manifest. Others below library/ are crates like any other.
