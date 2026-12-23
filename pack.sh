@@ -5,7 +5,11 @@
 set -euo pipefail
 shopt -s inherit_errexit
 # The licenses of all that is linked into the compiler have to go wherever it goes. This needs the caller's Rust settings.
-bootstrap/notices.sh
+# crates.io has withdrawn serde 1.0.229, and cargo takes a withdrawn version only if a lock file names it. The official
+# script asks for each crate without one, so a copy of it gives cargo antt's lock file there too.
+sed '/^  echo .* | depend_on$/a\  install -m 644 Cargo.lock "$work/fetch"' bootstrap/notices.sh > bootstrap/notices-locked.sh
+[ "$(grep -c 'install -m 644 Cargo.lock' bootstrap/notices-locked.sh)" = 2 ]
+bash bootstrap/notices-locked.sh
 # The names of the crates and the arguments of a step come from the official build's own functions.
 source bootstrap/steps.sh
 
